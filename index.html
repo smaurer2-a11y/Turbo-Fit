@@ -347,24 +347,36 @@ const db = firebase.firestore();
 let currentUid = null;
 
 // ---------- Firestore-backed storage shim ----------
+// Caches values fetched via list() so subsequent get() calls for the same keys
+// (the app's normal list-then-get pattern) resolve instantly instead of firing
+// another network round-trip per key.
+const firestoreCache = {};
+
 window.storage = {
   async get(key, shared){
+    if(Object.prototype.hasOwnProperty.call(firestoreCache, key)) return { key, value: firestoreCache[key], shared: !!shared };
     const doc = await db.collection('users').doc(currentUid).collection('turbofit_data').doc(key).get();
     if(!doc.exists) throw new Error('Key not found: ' + key);
-    return { key, value: doc.data().value, shared: !!shared };
+    firestoreCache[key] = doc.data().value;
+    return { key, value: firestoreCache[key], shared: !!shared };
   },
   async set(key, value, shared){
     await db.collection('users').doc(currentUid).collection('turbofit_data').doc(key).set({ value });
+    firestoreCache[key] = value;
     return { key, value, shared: !!shared };
   },
   async delete(key, shared){
     await db.collection('users').doc(currentUid).collection('turbofit_data').doc(key).delete();
+    delete firestoreCache[key];
     return { key, deleted: true, shared: !!shared };
   },
   async list(prefix, shared){
     const snap = await db.collection('users').doc(currentUid).collection('turbofit_data').get();
     const keys = [];
-    snap.forEach(doc => { if(!prefix || doc.id.startsWith(prefix)) keys.push(doc.id); });
+    snap.forEach(doc => {
+      firestoreCache[doc.id] = doc.data().value;
+      if(!prefix || doc.id.startsWith(prefix)) keys.push(doc.id);
+    });
     return { keys, prefix, shared: !!shared };
   }
 };
@@ -1055,7 +1067,7 @@ async function exportAllDataCSV(){
 
 async function init(){
   const today = new Date().toISOString().slice(0,10);
-  for(const key of Object.keys(PLAN)){ try{ await buildDayPanel(key); }catch(e){ console.error(`Failed to build ${key} panel`, e); } }
+  await Promise.all(Object.keys(PLAN).map(key => buildDayPanel(key).catch(e => console.error(`Failed to build ${key} panel`, e))));
   const tabs = document.querySelectorAll('.tab');
   tabs.forEach(tab => {
     tab.addEventListener('click', () => {
